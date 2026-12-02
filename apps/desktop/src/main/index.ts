@@ -35,7 +35,21 @@ import { installWindowForegroundEvents, windowForeground } from "./window-foregr
 import { createRendererWebPreferences } from "./renderer-web-preferences";
 import { getAppVersion } from "./app-version";
 import { loadRuntimeConfig } from "./runtime-config-loader";
-import { loadAdditionalServers, type ServerProfile } from "./server-profiles";
+import {
+  loadAdditionalServers,
+  parseAdditionalServers,
+  saveAdditionalServers,
+  serializeAdditionalServers,
+  ServerProfileError,
+  type ServerProfile,
+} from "./server-profiles";
+import {
+  ADD_DESKTOP_SERVER,
+  LIST_DESKTOP_SERVERS,
+  OPEN_DESKTOP_SERVER,
+  type AddDesktopServerResult,
+  type DesktopServerEntry,
+} from "../shared/desktop-server-ipc";
 import {
   RENDERER_ROUTE_CONTEXT_CHANNEL,
   sanitizeRendererRouteContext,
@@ -881,18 +895,22 @@ if (!gotTheLock) {
     if (primaryServer.config.ok) {
       primaryServer.name = new URL(primaryServer.config.config.appUrl).hostname;
     }
-    if (!is.dev) {
-      try {
-        const profiles = await loadAdditionalServers(
-          previewName
-            ? join(process.resourcesPath, "desktop-servers.json")
-            : join(app.getPath("home"), ".multica", "desktop-servers.json"),
-          primaryServer.config,
-        );
-        servers.push(...profiles.map(createServer));
-      } catch (error) {
-        dialog.showErrorBox("Could not load additional Multica servers", String(error));
-      }
+    // A preview ships initial server details as a resource, but saved edits
+    // belong to the user's data directory and survive a new app installation.
+    const serverFile = join(
+      previewName || is.dev ? app.getPath("userData") : join(app.getPath("home"), ".multica"),
+      "desktop-servers.json",
+    );
+    let canSaveServers = true;
+    try {
+      const saved = await loadAdditionalServers(serverFile, primaryServer.config);
+      const profiles = saved ?? (previewName
+        ? await loadAdditionalServers(join(process.resourcesPath, "desktop-servers.json"), primaryServer.config)
+        : null);
+      servers.push(...(profiles ?? []).map(createServer));
+    } catch (error) {
+      canSaveServers = false;
+      dialog.showErrorBox("Could not load additional Multica servers", String(error));
     }
 
     electronApp.setAppUserModelId(
@@ -1199,20 +1217,28 @@ if (!gotTheLock) {
       }
     }
     for (const url of pendingServerLinks.splice(0)) handleDeepLink(url);
-    if (servers.length > 1) {
-      const menu = Menu.getApplicationMenu() ?? new Menu();
-      menu.append(new MenuItem({
-        label: "Servers",
-        submenu: servers.map((server) => ({
-          label: server.name,
-          click: () => {
-            const window = ensureMainWindow(server);
-            if (window) focusWindow(window);
-          },
-        })),
-      }));
-      Menu.setApplicationMenu(menu);
-    }
+    const showServer = (server: DesktopServer) => {
+      const window = ensureMainWindow(server);
+      if (window) focusWindow(window);
+      return Boolean(window);
+    };
+    const updateServerMenu = () => {
+      if (servers.length < 2) return;
+      const menuId = "multica-servers";
+      const items = Menu.getApplicationMenu()?.items.filter(({ id }) => id !== menuId) ?? [];
+      Menu.setApplicationMenu(Menu.buildFromTemplate([
+        ...items,
+        new MenuItem({
+          id: menuId,
+          label: "Servers",
+          submenu: servers.map((server) => ({
+            label: server.name,
+            click: () => { showServer(server); },
+          })),
+        }),
+      ]));
+    };
+    updateServerMenu();
 
     // Register first so the update quit gate can block daemon autoStop.
     if (!previewName) setupAutoUpdater(() => mainWindows.all(), {
@@ -1239,7 +1265,14 @@ if (!gotTheLock) {
     });
     const daemonInvokeHandlers = new Map<string, Map<DesktopServer, Parameters<typeof ipcMain.handle>[1]>>();
     const daemonEventHandlers = new Map<string, Map<DesktopServer, (event: Electron.IpcMainEvent) => void>>();
-    for (const server of servers) {
+    const daemonQuitHandlers: Array<(event: Electron.Event) => void> = [];
+    app.on("before-quit", (event) => {
+      for (const handler of daemonQuitHandlers) {
+        if (event.defaultPrevented) break;
+        handler(event);
+      }
+    });
+    const registerDaemon = (server: DesktopServer) => {
       server.daemon.setupDaemonManager(
         () => server.windows.mostRecent(),
         () => server.windows.all(),
@@ -1274,8 +1307,55 @@ if (!gotTheLock) {
           },
         },
         server.config.ok ? server.config.config.apiUrl : null,
+        (listener) => { daemonQuitHandlers.push(listener); },
       );
-    }
+    };
+    for (const server of servers) registerDaemon(server);
+
+    ipcMain.handle(LIST_DESKTOP_SERVERS, (event): DesktopServerEntry[] => {
+      const source = serverFor(BrowserWindow.fromWebContents(event.sender));
+      if (!source) return [];
+      return servers.flatMap((server) => server.config.ok ? [{
+        id: server.id,
+        name: server.name,
+        apiUrl: server.config.config.apiUrl,
+        current: server === source,
+      }] : []);
+    });
+    ipcMain.handle(OPEN_DESKTOP_SERVER, (event, id: unknown) => {
+      if (!serverFor(BrowserWindow.fromWebContents(event.sender))) return false;
+      const server = servers.find((candidate) => candidate.id === id);
+      return server ? showServer(server) : false;
+    });
+
+    let pendingServerWrite: Promise<unknown> = Promise.resolve();
+    ipcMain.handle(ADD_DESKTOP_SERVER, (event, entry: unknown): Promise<AddDesktopServerResult> => {
+      if (!serverFor(BrowserWindow.fromWebContents(event.sender)) || !canSaveServers) {
+        return Promise.resolve({ ok: false, reason: "save_failed" });
+      }
+      const write = pendingServerWrite.then(async (): Promise<AddDesktopServerResult> => {
+        let profiles: ServerProfile[];
+        try {
+          profiles = parseAdditionalServers(
+            JSON.stringify([...serializeAdditionalServers(servers.slice(1)), entry]),
+            primaryServer.config.ok ? primaryServer.config.config : null,
+          );
+          await saveAdditionalServers(serverFile, profiles);
+        } catch (error) {
+          if (error instanceof ServerProfileError) return { ok: false, reason: error.reason };
+          console.warn("Could not save desktop servers:", error);
+          return { ok: false, reason: "save_failed" };
+        }
+        const added = createServer(profiles[profiles.length - 1]);
+        servers.push(added);
+        registerDaemon(added);
+        updateServerMenu();
+        return { ok: true, id: added.id };
+      });
+      pendingServerWrite = write.catch(() => {});
+      return write;
+    });
+
     setupLocalDirectory(() => mainWindows.mostRecent());
     setupThemeFolder();
     setupVoiceInput();

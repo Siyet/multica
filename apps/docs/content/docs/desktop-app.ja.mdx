@@ -238,6 +238,8 @@ Get-FileHash .\multica-cli-<version>-windows-amd64.zip -Algorithm SHA256
 
 ## 複数のサーバーを開く
 
+ワークスペースメニューの **サーバー** で **サーバーを追加** を選び、名前とサーバーの URL を入力します。**詳細設定** では Web アプリと WebSocket の URL を個別に指定できます。同じメニューで登録済みのサーバーを選ぶと、そのウィンドウが開きます。
+
 メインサーバーは `desktop.json` に設定します。他のサーバーも同時に開くには、同じディレクトリに `desktop-servers.json` を作成し、サーバーの一覧を記述します。各項目には `name` と `apiUrl` を指定し、必要に応じて `appUrl` と `wsUrl` を追加します。
 
 ```json

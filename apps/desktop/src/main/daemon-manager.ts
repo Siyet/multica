@@ -1486,6 +1486,9 @@ export function createDaemonManager() {
     },
     ipc: DaemonIPC = ipcMain,
     expectedApiUrl?: string | null,
+    registerBeforeQuit = (listener: (event: Electron.Event) => void) => {
+      app.on("before-quit", listener);
+    },
   ): void {
     getMainWindow = windowGetter;
     getStatusWindows = statusWindowsGetter;
@@ -1714,7 +1717,7 @@ export function createDaemonManager() {
       },
       quit: () => { stopLogTail(); app.quit(); },
     });
-    app.on("before-quit", (event) => {
+    registerBeforeQuit((event) => {
       // The Windows updater registers first and owns its pending or approved quit.
       if (event.defaultPrevented) return;
       if (desiredRunningBeforeUpdateStop !== null) {

@@ -278,5 +278,19 @@
     "copy_table": "复制表格",
     "copied": "已复制",
     "copy_failed": "复制失败"
+  },
+  "server_switcher": {
+    "servers": "服务器",
+    "add": "添加服务器",
+    "name": "服务器名称",
+    "address": "服务器网址",
+    "advanced": "高级设置",
+    "app_address": "网页应用网址",
+    "ws_address": "WebSocket 网址",
+    "open_failed": "无法打开此服务器",
+    "invalid_name": "请输入服务器名称",
+    "invalid_url": "请输入有效的服务器网址",
+    "duplicate": "此服务器已在列表中",
+    "save_failed": "无法保存服务器"
   }
 }

@@ -288,5 +288,19 @@
     "copy_table": "Copiar tabela",
     "copied": "Copiado",
     "copy_failed": "Não foi possível copiar"
+  },
+  "server_switcher": {
+    "servers": "Servidores",
+    "add": "Adicionar servidor",
+    "name": "Nome do servidor",
+    "address": "URL do servidor",
+    "advanced": "Avançado",
+    "app_address": "URL do aplicativo web",
+    "ws_address": "URL do WebSocket",
+    "open_failed": "Não foi possível abrir este servidor",
+    "invalid_name": "Informe o nome do servidor",
+    "invalid_url": "Informe uma URL de servidor válida",
+    "duplicate": "Este servidor já está na lista",
+    "save_failed": "Não foi possível salvar o servidor"
   }
 }

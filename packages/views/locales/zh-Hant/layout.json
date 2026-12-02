@@ -278,5 +278,19 @@
     "copy_table": "複製表格",
     "copied": "已複製",
     "copy_failed": "複製失敗"
+  },
+  "server_switcher": {
+    "servers": "伺服器",
+    "add": "新增伺服器",
+    "name": "伺服器名稱",
+    "address": "伺服器網址",
+    "advanced": "進階設定",
+    "app_address": "網頁應用程式網址",
+    "ws_address": "WebSocket 網址",
+    "open_failed": "無法開啟此伺服器",
+    "invalid_name": "請輸入伺服器名稱",
+    "invalid_url": "請輸入有效的伺服器網址",
+    "duplicate": "此伺服器已在清單中",
+    "save_failed": "無法儲存伺服器"
   }
 }

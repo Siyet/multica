@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState, type MouseEvent } from "react";
+import { useMemo, useState, type MouseEvent, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AppWindow, Check, Link2, Mail, Pin, PinOff, Plus, Settings, UserPlus } from "@multica/ui/icons";
 import { toast } from "sonner";
@@ -130,7 +130,7 @@ function OtherWindowMarker() {
  * items or an invitation waits; the current workspace's unread shows on the
  * Inbox space instead.
  */
-export function RailWorkspaces() {
+export function RailWorkspaces({ menuFooter }: { menuFooter?: ReactNode } = {}) {
   const { t } = useT("layout");
   const workspace = useCurrentWorkspace();
   const wsId = workspace?.id;
@@ -259,6 +259,7 @@ export function RailWorkspaces() {
               </DropdownMenuGroup>
             </>
           )}
+          {menuFooter && <><DropdownMenuSeparator />{menuFooter}</>}
         </DropdownMenuContent>
       </DropdownMenu>
     </>

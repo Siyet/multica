@@ -1,4 +1,5 @@
 import { ElectronAPI } from "@electron-toolkit/preload";
+import type { AddDesktopServerResult, DesktopServerEntry, NewDesktopServer } from "../shared/desktop-server-ipc";
 import type { RuntimeConfigResult } from "../shared/runtime-config";
 import type { NavigationGesture } from "../shared/navigation-gestures";
 import type { ContextMenuCommand, ContextMenuRequest } from "../shared/context-menu";
@@ -213,6 +214,9 @@ interface DesktopAPI {
   ) => boolean;
   /** Open a workspace in its own main window, or focus the one showing it. */
   openWorkspaceWindow: (workspaceSlug: string) => Promise<{ ok: boolean }>;
+  listServers: () => Promise<DesktopServerEntry[]>;
+  openServer: (id: string) => Promise<boolean>;
+  addServer: (entry: NewDesktopServer) => Promise<AddDesktopServerResult>;
   /** Listen for workspace paths routed here from another window.
    *  Returns an unsubscribe function. */
   onOpenWorkspacePath: (callback: (request: WorkspacePathRequest) => void) => () => void;

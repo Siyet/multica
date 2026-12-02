@@ -1,5 +1,11 @@
 import { contextBridge, ipcRenderer } from "electron";
 import { electronAPI } from "@electron-toolkit/preload";
+import {
+  ADD_DESKTOP_SERVER,
+  LIST_DESKTOP_SERVERS,
+  OPEN_DESKTOP_SERVER,
+  type NewDesktopServer,
+} from "../shared/desktop-server-ipc";
 import type { RuntimeConfigResult } from "../shared/runtime-config";
 import type { FreezeBreadcrumb } from "../shared/freeze-breadcrumb";
 import type {
@@ -425,6 +431,9 @@ const desktopAPI = {
   /** Open a workspace in its own main window, or focus the one showing it. */
   openWorkspaceWindow: (workspaceSlug: string) =>
     ipcRenderer.invoke(OPEN_WORKSPACE_WINDOW_CHANNEL, workspaceSlug),
+  listServers: () => ipcRenderer.invoke(LIST_DESKTOP_SERVERS),
+  openServer: (id: string) => ipcRenderer.invoke(OPEN_DESKTOP_SERVER, id),
+  addServer: (entry: NewDesktopServer) => ipcRenderer.invoke(ADD_DESKTOP_SERVER, entry),
   /** Listen for workspace paths routed here from another window. */
   onOpenWorkspacePath: (callback: (request: WorkspacePathRequest) => void) =>
     subscribeToMainRendererChannel<unknown>(

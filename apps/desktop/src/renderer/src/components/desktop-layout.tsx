@@ -43,6 +43,7 @@ import {
   routeContentLinkPath,
 } from "@/platform/navigation";
 import { useRenderedRouteStore } from "@/stores/rendered-route-store";
+import { DesktopServerSwitcher } from "./desktop-server-switcher";
 import { TabBar } from "./tab-bar";
 import { TabContent } from "./tab-content";
 import { WindowOverlay } from "./window-overlay";
@@ -312,14 +313,21 @@ export function DesktopShell() {
                 {slug && <GlobalShortcuts />}
                 {slug && <WindowToolbar />}
                 {slug && (
-                  <AppRail
-                    topSlot={<RailTopSpacer />}
-                    // The card starts right under the top bar; the 7px
-                    // centres the workspace tile on its header band.
-                    className="hidden pt-[7px] md:flex"
-                  />
+                  <DesktopServerSwitcher>
+                    {(workspaceMenuFooter) => (
+                      <>
+                        <AppRail
+                          topSlot={<RailTopSpacer />}
+                          workspaceMenuFooter={workspaceMenuFooter}
+                          // The card starts right under the top bar; the 7px
+                          // centres the workspace tile on its header band.
+                          className="hidden pt-[7px] md:flex"
+                        />
+                        <CompactNavSheet workspaceMenuFooter={workspaceMenuFooter} />
+                      </>
+                    )}
+                  </DesktopServerSwitcher>
                 )}
-                {slug && <CompactNavSheet />}
                 {/* Right side: header + content card */}
                 <div className="flex flex-1 min-w-0 flex-col">
                   <MainTopBar railMounted={Boolean(slug)} />

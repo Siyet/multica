@@ -1,7 +1,10 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { parseRuntimeConfig } from "../shared/runtime-config";
-import { parseAdditionalServers } from "./server-profiles";
+import { loadAdditionalServers, parseAdditionalServers, saveAdditionalServers } from "./server-profiles";
 
 const primary = parseRuntimeConfig(JSON.stringify({
   schemaVersion: 1,
@@ -35,5 +38,28 @@ describe("additional desktop servers", () => {
       { name: "First", apiUrl: "https://team.example.test" },
       { name: "Second", apiUrl: "http://team.example.test" },
     ]), primary)).toThrow("distinct API host");
+  });
+
+  it("rejects credentials embedded in any server address", () => {
+    expect(() => parseAdditionalServers(JSON.stringify([
+      { name: "Team", apiUrl: "https://team.example.test", appUrl: "https://token@other.example.test" },
+    ]), primary)).toThrow("invalid URL");
+  });
+
+  it("restores added profiles with the same isolation identity after restart", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "multica-servers-"));
+    const path = join(directory, "desktop-servers.json");
+    try {
+      const profiles = parseAdditionalServers(JSON.stringify([
+        { name: "Team", apiUrl: "https://team.example.test" },
+        { name: "Local", apiUrl: "http://127.0.0.1:8080", appUrl: "http://127.0.0.1:3000" },
+      ]), primary);
+      expect(await loadAdditionalServers(path, { ok: true, config: primary })).toBeNull();
+      await saveAdditionalServers(path, profiles);
+      expect(JSON.parse(await readFile(path, "utf8"))).toHaveLength(2);
+      expect(await loadAdditionalServers(path, { ok: true, config: primary })).toEqual(profiles);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 });

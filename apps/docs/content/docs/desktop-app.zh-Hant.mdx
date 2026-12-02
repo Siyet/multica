@@ -238,6 +238,8 @@ Get-FileHash .\multica-cli-<version>-windows-amd64.zip -Algorithm SHA256
 
 ## 同時開啟多個伺服器
 
+開啟工作區選單，在**伺服器**下選擇**新增伺服器**，然後輸入名稱和伺服器網址。在**進階設定**中可分別指定網頁應用程式和 WebSocket 網址。從同一選單選擇已儲存的伺服器即可開啟其視窗。
+
 將主要伺服器保留在 `desktop.json`。若要同時開啟其他伺服器，請在同一個目錄建立 `desktop-servers.json`，列出額外的伺服器。每筆資料包含 `name`、`apiUrl`，也可選填 `appUrl` 和 `wsUrl`。
 
 ```json

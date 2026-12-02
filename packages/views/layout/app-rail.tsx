@@ -386,9 +386,11 @@ const DRAG_MODIFIERS = [restrictToVerticalAxis, restrictToFirstScrollableAncesto
  */
 export function AppRail({
   topSlot,
+  workspaceMenuFooter,
   className,
 }: {
   topSlot?: React.ReactNode;
+  workspaceMenuFooter?: React.ReactNode;
   className?: string;
 }) {
   const { t } = useT("layout");
@@ -467,7 +469,7 @@ export function AppRail({
       )}
     >
       {topSlot}
-      <RailWorkspaces />
+      <RailWorkspaces menuFooter={workspaceMenuFooter} />
       <div className="my-2 flex flex-col items-center gap-1">
         {!guest && <NewIssueButton className={RAIL_ICON_BUTTON_CLASS} tooltipSide="right" />}
         <SearchButton className={RAIL_ICON_BUTTON_CLASS} tooltipSide="right" />

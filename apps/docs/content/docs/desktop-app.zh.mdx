@@ -238,6 +238,8 @@ Get-FileHash .\multica-cli-<version>-windows-amd64.zip -Algorithm SHA256
 
 ## 同时打开多个服务器
 
+打开工作区菜单，在**服务器**下选择**添加服务器**，然后输入名称和服务器网址。在**高级设置**中可分别指定网页应用和 WebSocket 网址。从同一菜单选择已保存的服务器即可打开对应窗口。
+
 主服务器仍在 `desktop.json` 中配置。要同时打开其他服务器，请在同一目录创建 `desktop-servers.json` 并列出其他服务器。每项需要填写 `name` 和 `apiUrl`，也可以填写 `appUrl` 和 `wsUrl`。
 
 ```json

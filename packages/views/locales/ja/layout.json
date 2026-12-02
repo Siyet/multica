@@ -278,5 +278,19 @@
     "copy_table": "表をコピー",
     "copied": "コピーしました",
     "copy_failed": "コピーできませんでした"
+  },
+  "server_switcher": {
+    "servers": "サーバー",
+    "add": "サーバーを追加",
+    "name": "サーバー名",
+    "address": "サーバーの URL",
+    "advanced": "詳細設定",
+    "app_address": "Web アプリの URL",
+    "ws_address": "WebSocket の URL",
+    "open_failed": "このサーバーを開けませんでした",
+    "invalid_name": "サーバー名を入力してください",
+    "invalid_url": "有効なサーバー URL を入力してください",
+    "duplicate": "このサーバーはすでに登録されています",
+    "save_failed": "サーバーを保存できませんでした"
   }
 }
