@@ -235,3 +235,15 @@ Only add these exclusions if you installed Multica from the [downloads page](htt
 - [Quickstart](/cloud-quickstart) — the first-connection flow.
 - [Daemon and runtimes](/daemon-runtimes) — how the built-in daemon works.
 - [Troubleshooting](/troubleshooting) — diagnosing connection issues.
+
+## Open multiple servers
+
+Keep the primary server in `desktop.json`. To open other servers at the same time, create `desktop-servers.json` in the same directory with a list of additional servers. Each entry takes a `name`, an `apiUrl`, and optional `appUrl` and `wsUrl` overrides.
+
+```json
+[
+  { "name": "Team server", "apiUrl": "https://multica.example.com" }
+]
+```
+
+Restart Desktop and sign in to each server in its own window. Open or focus a server's window from **Servers** in the app menu. Each server keeps its own session, workspace tabs, and local daemon.

@@ -235,3 +235,15 @@ Get-FileHash .\multica-cli-<version>-windows-amd64.zip -Algorithm SHA256
 - [快速上手](/cloud-quickstart) — 首次連線流程。
 - [守護程式與執行時](/daemon-runtimes) — 內建守護程式的機制。
 - [故障排查](/troubleshooting) — 連線問題排查。
+
+## 同時開啟多個伺服器
+
+將主要伺服器保留在 `desktop.json`。若要同時開啟其他伺服器，請在同一個目錄建立 `desktop-servers.json`，列出額外的伺服器。每筆資料包含 `name`、`apiUrl`，也可選填 `appUrl` 和 `wsUrl`。
+
+```json
+[
+  { "name": "Team server", "apiUrl": "https://multica.example.com" }
+]
+```
+
+重新啟動 Desktop，然後在各伺服器的視窗登入。使用應用程式的 **Servers** 選單開啟或切換視窗。每個伺服器各自保留登入工作階段、工作區分頁和本機常駐程式。

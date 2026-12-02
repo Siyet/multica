@@ -4,11 +4,14 @@ import {
   BrowserWindow,
   dialog,
   ipcMain,
+  Menu,
+  MenuItem,
   nativeImage,
   Notification,
   screen,
 } from "electron";
 import { homedir } from "os";
+import { mkdirSync } from "node:fs";
 import { join } from "path";
 import { pathToFileURL } from "url";
 import { electronApp, optimizer, is } from "@electron-toolkit/utils";
@@ -16,9 +19,7 @@ import fixPath from "fix-path";
 import { createElectronBusyInstallPrompt, setupAutoUpdater } from "./updater";
 import { getEffectiveDialogLocale, setAppDialogLocale } from "./dialog-locale";
 import {
-  prepareDaemonForUpdateInstall,
-  resumeDaemonAfterAbortedUpdateInstall,
-  setupDaemonManager,
+  createDaemonManager,
 } from "./daemon-manager";
 import { setupLocalDirectory } from "./local-directory";
 import { setupThemeFolder } from "./theme-folder";
@@ -34,7 +35,7 @@ import { installWindowForegroundEvents, windowForeground } from "./window-foregr
 import { createRendererWebPreferences } from "./renderer-web-preferences";
 import { getAppVersion } from "./app-version";
 import { loadRuntimeConfig } from "./runtime-config-loader";
-import type { RuntimeConfigResult } from "../shared/runtime-config";
+import { loadAdditionalServers, type ServerProfile } from "./server-profiles";
 import {
   RENDERER_ROUTE_CONTEXT_CHANNEL,
   sanitizeRendererRouteContext,
@@ -161,6 +162,9 @@ if (process.platform !== "win32") {
 ignoreBrokenStdio();
 
 const PROTOCOL = "multica";
+const previewName = (import.meta.env as ImportMetaEnv & {
+  readonly VITE_DESKTOP_PREVIEW_NAME?: string;
+}).VITE_DESKTOP_PREVIEW_NAME;
 const devLog = is.dev ? createBestEffortDevLog() : undefined;
 
 // Where the main process parks a freeze/crash breadcrumb until the next
@@ -171,33 +175,53 @@ function freezeBreadcrumbPath(): string {
 }
 
 const mainWindows = new MainWindowRegistry<BrowserWindow>();
-const issueWindows = new Set<BrowserWindow>();
-const authSessionCoordinator = new AuthSessionCoordinator<BrowserWindow>(
-  (window) => {
-    issueWindows.delete(window);
-    if (!window.isDestroyed()) window.close();
-  },
-);
-const pendingDesktopAuth = new PendingDesktopAuthManager();
-const notificationGate = new NotificationGate();
-const mainRendererMessages = new MainRendererMessageQueue<BrowserWindow>(
-  (window, channel, payload) => {
-    if (!window.isDestroyed()) window.webContents.send(channel, payload);
-  },
-  (window) => !window.isDestroyed() && mainWindows.has(window),
-);
 const unreadBadgeCounts = new Map<BrowserWindow, number>();
+const rendererRouteContexts = new WeakMap<Electron.WebContents, RendererRouteContext>();
+const windowServers = new WeakMap<BrowserWindow, DesktopServer>();
 let desktopInitialized = false;
-let authSessionGeneration = 0;
-const rendererRouteContexts = new WeakMap<
-  Electron.WebContents,
-  RendererRouteContext
->();
+const pendingServerLinks: string[] = [];
 
-let runtimeConfigResult: RuntimeConfigResult = {
-  ok: false,
-  error: { message: "Runtime config has not loaded yet" },
-};
+function createServer(profile: ServerProfile) {
+  const windows = new MainWindowRegistry<BrowserWindow>();
+  const issueWindows = new Set<BrowserWindow>();
+  return {
+    ...profile,
+    windows,
+    issueWindows,
+    auth: new AuthSessionCoordinator<BrowserWindow>((window) => {
+      issueWindows.delete(window);
+      if (!window.isDestroyed()) window.close();
+    }),
+    pendingAuth: new PendingDesktopAuthManager(),
+    authWindow: null as BrowserWindow | null,
+    authGeneration: 0,
+    notifications: new NotificationGate(),
+    messages: new MainRendererMessageQueue<BrowserWindow>(
+      (window, channel, payload) => {
+        if (!window.isDestroyed()) window.webContents.send(channel, payload);
+      },
+      (window) => !window.isDestroyed() && windows.has(window),
+    ),
+    daemon: createDaemonManager(),
+  };
+}
+
+type DesktopServer = ReturnType<typeof createServer>;
+
+const primaryServer = createServer({
+  id: "",
+  name: "Default Server",
+  config: { ok: false, error: { message: "Runtime config has not loaded yet" } },
+});
+const servers = [primaryServer];
+
+function serverFor(window: BrowserWindow | null): DesktopServer | undefined {
+  return window ? windowServers.get(window) : undefined;
+}
+
+function primaryOrFocusedServer(): DesktopServer {
+  return serverFor(mainWindows.mostRecent()) ?? primaryServer;
+}
 
 // --- Deep link helpers ---------------------------------------------------
 
@@ -207,40 +231,32 @@ function focusWindow(window: BrowserWindow): void {
   window.focus();
 }
 
-function windowStateFile(): string {
-  return windowStateFilePath(app.getPath("userData"));
+function windowStateFile(server: DesktopServer): string {
+  const base = app.getPath("userData");
+  return server.id ? join(base, `window-state-${server.id}.json`) : windowStateFilePath(base);
 }
 
-/** The main window that app-level requests land in, created on demand. */
-function ensureMainWindow(): BrowserWindow | null {
+function ensureMainWindow(server = primaryOrFocusedServer()): BrowserWindow | null {
   if (!desktopInitialized || !app.isReady()) return null;
-  return (
-    mainWindows.mostRecent() ??
-    createMainWindow(loadWindowSession(windowStateFile())[0])
-  );
+  return server.windows.mostRecent() ??
+    createMainWindow(loadWindowSession(windowStateFile(server))[0], server);
 }
 
-/**
- * Deliver to `target` when given (a window that shows a specific workspace,
- * or the window a shortcut came from), else to the most recently focused
- * main window — creating one when none is open.
- */
 function dispatchToMainRenderer(
   channel: MainRendererMessageChannel,
   payload: unknown,
   target: BrowserWindow | null = null,
+  server = serverFor(target) ?? primaryServer,
 ): void {
-  const window =
-    target && !target.isDestroyed() && mainWindows.has(target)
-      ? target
-      : ensureMainWindow();
-  mainRendererMessages.enqueue(window, channel, payload);
+  const window = target && !target.isDestroyed() && server.windows.has(target)
+    ? target
+    : ensureMainWindow(server);
+  server.messages.enqueue(window, channel, payload);
   if (window) focusWindow(window);
 }
 
-/** Shortcuts from a dedicated issue window go to the most recent main window. */
 function mainWindowFor(window: BrowserWindow): BrowserWindow | null {
-  return mainWindows.has(window) ? window : null;
+  return mainWindows.has(window) ? window : serverFor(window)?.windows.mostRecent() ?? null;
 }
 
 /**
@@ -263,7 +279,7 @@ function handOffToWorkspaceWindow(
   const path =
     rawPath === undefined ? null : parseWorkspaceWindowPath(workspaceSlug, rawPath);
   if (rawPath !== undefined && !path) return false;
-  const target = mainWindows.findByWorkspace(workspaceSlug, source);
+  const target = serverFor(source)?.windows.findByWorkspace(workspaceSlug, source);
   if (!target || target.isDestroyed()) return false;
   if (path) {
     dispatchToMainRenderer(
@@ -290,15 +306,17 @@ function saveWindowSession(): void {
     clearTimeout(windowSessionTimer);
     windowSessionTimer = null;
   }
-  if (windowSessionFrozen || mainWindows.size === 0) return;
-  const windows: WindowState[] = [];
-  for (const window of mainWindows.all()) {
-    const snapshot = snapshotWindowState(window);
-    if (!snapshot) continue;
-    const workspaceSlug = mainWindows.workspaceOf(window);
-    windows.push(workspaceSlug ? { ...snapshot, workspaceSlug } : snapshot);
+  if (windowSessionFrozen) return;
+  for (const server of servers) {
+    const windows: WindowState[] = [];
+    for (const window of server.windows.all()) {
+      const snapshot = snapshotWindowState(window);
+      if (!snapshot) continue;
+      const workspaceSlug = server.windows.workspaceOf(window);
+      windows.push(workspaceSlug ? { ...snapshot, workspaceSlug } : snapshot);
+    }
+    if (windows.length > 0) saveWindowSessionToFile(windowStateFile(server), windows);
   }
-  if (windows.length > 0) saveWindowSessionToFile(windowStateFile(), windows);
 }
 
 function scheduleWindowSessionSave(): void {
@@ -330,14 +348,20 @@ function handleDeepLink(url: string): void {
     if (parsed.hostname === "auth" && parsed.pathname === "/callback") {
       const token = parsed.searchParams.get("token");
       const nonce = parsed.searchParams.get("nonce");
-      const result = pendingDesktopAuth.verifyCallback(token, nonce);
-      if (result.ok) {
-        dispatchToMainRenderer("auth:token", result.token);
-      } else {
-        console.warn(
-          `[security] ignored auth deep link (${result.reason}) without a matching pending login nonce`,
+      for (const server of servers) {
+        const result = server.pendingAuth.verifyCallback(token, nonce);
+        if (result.ok) {
+          dispatchToMainRenderer("auth:token", result.token, server.authWindow, server);
+          server.authWindow = null;
+          return;
+        }
+      }
+      const pending = servers.filter((server) => server.pendingAuth.hasPending());
+      if (pending.length === 1) {
+        const server = pending[0];
+        dispatchToMainRenderer(
+          "auth:callback-rejected", nonce ? "mismatch" : "missing_nonce", server.authWindow, server,
         );
-        dispatchToMainRenderer("auth:callback-rejected", result.reason);
       }
       return;
     }
@@ -357,9 +381,20 @@ function handleDeepLink(url: string): void {
       parsed.hostname === "open" &&
       (parsed.pathname === "/issue" || parsed.pathname === "/chat")
     ) {
+      if (!desktopInitialized) {
+        pendingServerLinks.push(url);
+        return;
+      }
       // Keep the source instance in the payload. The authenticated renderer
       // validates it against runtime config before opening a workspace tab.
-      dispatchToMainRenderer("issue:open", url);
+      const target = parsed.searchParams.get("url");
+      const origin = target ? new URL(target).origin : null;
+      const server = servers.find(
+        ({ config }) => config.ok && new URL(config.config.appUrl).origin === origin,
+      );
+      if (server || target === null) {
+        dispatchToMainRenderer("issue:open", url, null, server ?? primaryServer);
+      }
     }
   } catch {
     // Ignore malformed URLs
@@ -421,6 +456,7 @@ function installLocaleRefresh(window: BrowserWindow): void {
 
 function installWindowShortcutHandler(window: BrowserWindow): void {
   window.webContents.on("before-input-event", (event, input) => {
+    const server = serverFor(window);
     const result = handleAppShortcut(input, window.webContents);
     if (result === "close-tab") {
       event.preventDefault();
@@ -431,7 +467,7 @@ function installWindowShortcutHandler(window: BrowserWindow): void {
       // Routing through the queue means the chord also works from a
       // dedicated issue window — and from one that outlived every main
       // window, which is recreated and only then handed the request.
-      dispatchToMainRenderer("settings:open", null, mainWindowFor(window));
+      dispatchToMainRenderer("settings:open", null, mainWindowFor(window), server);
     } else if (typeof result === "object" && result.action === "select-tab") {
       event.preventDefault();
       // Product tabs only exist in main windows. Route there even when the
@@ -440,6 +476,7 @@ function installWindowShortcutHandler(window: BrowserWindow): void {
         TAB_SELECTION_SHORTCUT_CHANNEL,
         result.key,
         mainWindowFor(window),
+        server,
       );
     } else if (result === "new-window") {
       event.preventDefault();
@@ -447,6 +484,7 @@ function installWindowShortcutHandler(window: BrowserWindow): void {
         NEW_WINDOW_SHORTCUT_CHANNEL,
         null,
         mainWindowFor(window),
+        server,
       );
     } else if (result) {
       event.preventDefault();
@@ -459,7 +497,7 @@ function installWindowShortcutHandler(window: BrowserWindow): void {
  * without one (first launch, or a pre-multi-window state file) the renderer
  * falls back to its persisted active workspace.
  */
-function createMainWindow(saved: WindowState = {}): BrowserWindow {
+function createMainWindow(saved: WindowState = {}, server = primaryServer): BrowserWindow {
   // Pass the OS-preferred language to the renderer via additionalArguments
   // instead of a sync IPC call. process.argv is available to the preload
   // script before the first network request, so the renderer's i18next
@@ -487,8 +525,9 @@ function createMainWindow(saved: WindowState = {}): BrowserWindow {
     titleBarStyle: "hiddenInset",
     // Center the native controls in the main window's 40px tab toolbar.
     trafficLightPosition: { x: 16, y: 13 },
+    title: server.name,
     show: false,
-    autoHideMenuBar: true,
+    autoHideMenuBar: servers.length === 1,
     // Windows/Linux pick up the window/taskbar icon from this option.
     // On macOS it's ignored (dock comes from app.dock.setIcon below).
     // Linux production needs this explicitly because AppImage direct-launch
@@ -497,31 +536,41 @@ function createMainWindow(saved: WindowState = {}): BrowserWindow {
     ...(is.dev || process.platform === "linux"
       ? { icon: BUNDLED_ICON_PATH }
       : {}),
-    webPreferences: createRendererWebPreferences(
-      join(__dirname, "../preload/index.js"),
-      systemLocale,
-      workspaceSlug ? [encodeWorkspaceWindowArgument(workspaceSlug)] : [],
+    webPreferences: rendererPreferences(
+      server, systemLocale, workspaceSlug ? [encodeWorkspaceWindowArgument(workspaceSlug)] : [],
     ),
   });
-  mainWindows.add(window, workspaceSlug);
-  authSessionCoordinator.registerMainWindow(window);
+  mainWindows.add(window, null);
+  server.windows.add(window, workspaceSlug);
+  windowServers.set(window, server);
+  server.auth.registerMainWindow(window);
+  if (servers.length > 1) {
+    window.on("page-title-updated", (event, title) => {
+      event.preventDefault();
+      window.setTitle(title === "Multica" ? server.name : `${server.name} · ${title}`);
+    });
+  }
 
   // Persist bounds on resize/move (debounced) so the next launch restores
   // size/position and max/fullscreen flags. getNormalBounds is used so
   // maximized/fullscreen still saves the restore size.
-  window.on("focus", () => mainWindows.focus(window));
+  window.on("focus", () => {
+    mainWindows.focus(window);
+    server.windows.focus(window);
+  });
   window.on("resize", scheduleWindowSessionSave);
   window.on("move", scheduleWindowSessionSave);
   window.on("close", () => {
     // Closing the last window keeps it in the file, so the next launch (or a
     // macOS Dock click) reopens it; closing any other window forgets it.
-    if (mainWindows.size === 1) saveWindowSession();
+    if (server.windows.size === 1) saveWindowSession();
   });
 
   window.on("closed", () => {
     mainWindows.remove(window);
-    authSessionCoordinator.unregisterMainWindow(window);
-    mainRendererMessages.release(window, mainWindows.mostRecent());
+    server.windows.remove(window);
+    server.auth.unregisterMainWindow(window);
+    server.messages.release(window, server.windows.mostRecent());
     if (unreadBadgeCounts.delete(window)) applyUnreadBadge();
     if (mainWindows.size > 0) saveWindowSession();
   });
@@ -633,7 +682,14 @@ function createMainWindow(saved: WindowState = {}): BrowserWindow {
   return window;
 }
 
-function createIssueWindow(context: IssueWindowContext): void {
+function rendererPreferences(server: DesktopServer, locale: string, args: string[]) {
+  return {
+    ...createRendererWebPreferences(join(__dirname, "../preload/index.js"), locale, args),
+    ...(server.id ? { partition: `persist:multica-server-${server.id}` } : {}),
+  };
+}
+
+function createIssueWindow(context: IssueWindowContext, server: DesktopServer): void {
   const systemLocale = getSystemLocale();
   lastKnownSystemLocale = systemLocale;
 
@@ -652,18 +708,15 @@ function createIssueWindow(context: IssueWindowContext): void {
     ...(is.dev || process.platform === "linux"
       ? { icon: BUNDLED_ICON_PATH }
       : {}),
-    webPreferences: createRendererWebPreferences(
-      join(__dirname, "../preload/index.js"),
-      systemLocale,
-      [encodeIssueWindowArgument(context)],
-    ),
+    webPreferences: rendererPreferences(server, systemLocale, [encodeIssueWindowArgument(context)]),
   });
 
-  issueWindows.add(window);
-  authSessionCoordinator.registerIssueWindow(window);
+  windowServers.set(window, server);
+  server.issueWindows.add(window);
+  server.auth.registerIssueWindow(window);
   window.on("closed", () => {
-    issueWindows.delete(window);
-    authSessionCoordinator.unregisterIssueWindow(window);
+    server.issueWindows.delete(window);
+    server.auth.unregisterIssueWindow(window);
   });
 
   window.on("ready-to-show", () => window.show());
@@ -737,6 +790,11 @@ const DEV_APP_NAME = process.env.DESKTOP_APP_SUFFIX
 if (is.dev) {
   app.setName(DEV_APP_NAME);
   app.setPath("userData", join(app.getPath("appData"), DEV_APP_NAME));
+} else if (previewName) {
+  const directory = join(app.getPath("appData"), previewName);
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  app.setName(previewName);
+  app.setPath("userData", directory);
 } else {
   // Pin the production app name in code. Electron's Linux WM_CLASS is set
   // from app.getName() when the first BrowserWindow is realized; the
@@ -808,7 +866,7 @@ if (!gotTheLock) {
       readonly VITE_DEV_TOOLBAR?: string;
     };
 
-    runtimeConfigResult = await loadRuntimeConfig({
+    primaryServer.config = await loadRuntimeConfig({
       isDev: is.dev,
       // electron-vite exposes VITE_* on import.meta.env for the main process;
       // keep dev URL overrides on the same source the renderer used before
@@ -819,6 +877,23 @@ if (!gotTheLock) {
         appUrl: viteEnv.VITE_APP_URL,
       },
     });
+
+    if (primaryServer.config.ok) {
+      primaryServer.name = new URL(primaryServer.config.config.appUrl).hostname;
+    }
+    if (!is.dev) {
+      try {
+        const profiles = await loadAdditionalServers(
+          previewName
+            ? join(process.resourcesPath, "desktop-servers.json")
+            : join(app.getPath("home"), ".multica", "desktop-servers.json"),
+          primaryServer.config,
+        );
+        servers.push(...profiles.map(createServer));
+      } catch (error) {
+        dialog.showErrorBox("Could not load additional Multica servers", String(error));
+      }
+    }
 
     electronApp.setAppUserModelId(
       is.dev ? "ai.multica.desktop.dev" : "ai.multica.desktop",
@@ -848,13 +923,12 @@ if (!gotTheLock) {
     // IPC: initiate browser-based sign-in with a one-time CSRF nonce owned by
     // the main process. The callback deep link is accepted only if it returns
     // this exact nonce while the login is pending.
-    ipcMain.handle("auth:start-browser-login", () => {
-      if (!runtimeConfigResult.ok) {
-        return { ok: false, reason: "no_runtime_config" } as const;
-      }
-      const { url } = pendingDesktopAuth.beginLogin(
-        runtimeConfigResult.config.appUrl,
-      );
+    ipcMain.handle("auth:start-browser-login", (event) => {
+      const window = BrowserWindow.fromWebContents(event.sender);
+      const server = serverFor(window);
+      if (!server?.config.ok) return { ok: false, reason: "no_runtime_config" } as const;
+      const { url } = server.pendingAuth.beginLogin(server.config.config.appUrl);
+      server.authWindow = window;
       void openExternalSafely(url);
       return { ok: true } as const;
     });
@@ -866,14 +940,13 @@ if (!gotTheLock) {
     });
 
     ipcMain.handle("window:open-issue", (event, request: unknown) => {
-      if (!BrowserWindow.fromWebContents(event.sender)) {
-        return { ok: false, reason: "invalid_request" } as const;
-      }
+      const server = serverFor(BrowserWindow.fromWebContents(event.sender));
+      if (!server) return { ok: false, reason: "invalid_request" } as const;
       const context = parseIssueWindowRequest(request);
       if (!context) {
         return { ok: false, reason: "invalid_request" } as const;
       }
-      createIssueWindow(context);
+      createIssueWindow(context, server);
       return { ok: true } as const;
     });
 
@@ -917,7 +990,8 @@ if (!gotTheLock) {
     // boot. If desktop.json exists but is invalid, renderer receives the
     // blocking error and must not silently fall back to the cloud defaults.
     ipcMain.on("runtime-config:get", (event) => {
-      event.returnValue = runtimeConfigResult;
+      event.returnValue = serverFor(BrowserWindow.fromWebContents(event.sender))?.config ??
+        { ok: false, error: { message: "Desktop server is unavailable" } };
     });
 
     installDevToolbarToggle({
@@ -942,7 +1016,7 @@ if (!gotTheLock) {
         if (!window || !mainWindows.has(window)) return;
         const parsed = parseMainRendererChannelState(state);
         if (!parsed) return;
-        mainRendererMessages.setReady(window, parsed.channel, parsed.ready);
+        serverFor(window)?.messages.setReady(window, parsed.channel, parsed.ready);
       },
     );
 
@@ -953,7 +1027,7 @@ if (!gotTheLock) {
       if (!window || !mainWindows.has(window)) return;
       const workspaceSlug = value === null ? null : parseWorkspaceSlug(value);
       if (value !== null && !workspaceSlug) return;
-      if (mainWindows.setWorkspace(window, workspaceSlug)) {
+      if (serverFor(window)?.windows.setWorkspace(window, workspaceSlug)) {
         scheduleWindowSessionSave();
       }
     });
@@ -964,7 +1038,7 @@ if (!gotTheLock) {
       const window = BrowserWindow.fromWebContents(event.sender);
       event.returnValue =
         window && mainWindows.has(window)
-          ? mainWindows.otherWorkspaces(window)
+          ? serverFor(window)?.windows.otherWorkspaces(window) ?? []
           : [];
     });
 
@@ -986,7 +1060,9 @@ if (!gotTheLock) {
       if (!source || !mainWindows.has(source) || !workspaceSlug) {
         return { ok: false } as const;
       }
-      const existing = mainWindows.findByWorkspace(workspaceSlug);
+      const server = serverFor(source);
+      if (!server) return { ok: false } as const;
+      const existing = server.windows.findByWorkspace(workspaceSlug);
       if (existing) {
         focusWindow(existing);
         return { ok: true } as const;
@@ -998,7 +1074,7 @@ if (!gotTheLock) {
         width: bounds.width,
         height: bounds.height,
         workspaceSlug,
-      });
+      }, server);
       return { ok: true } as const;
     });
 
@@ -1006,22 +1082,23 @@ if (!gotTheLock) {
     // authoritative and closes windows instead of copying credentials.
     ipcMain.on(AUTH_SESSION_STATE_CHANNEL, (event, value: unknown) => {
       const sourceWindow = BrowserWindow.fromWebContents(event.sender);
+      const server = serverFor(sourceWindow);
       const userId = parseAuthSessionUserId(value);
-      if (!sourceWindow || userId === undefined) return;
+      if (!sourceWindow || !server || userId === undefined) return;
 
-      if (mainWindows.has(sourceWindow)) {
-        const accountInvalidated = authSessionCoordinator.reportMain(
+      if (server.windows.has(sourceWindow)) {
+        const accountInvalidated = server.auth.reportMain(
           sourceWindow,
           userId,
         );
         if (accountInvalidated) {
-          authSessionGeneration += 1;
-          mainRendererMessages.clear("inbox:open");
+          server.authGeneration += 1;
+          server.messages.clear("inbox:open");
         }
         return;
       }
-      if (issueWindows.has(sourceWindow)) {
-        authSessionCoordinator.reportIssue(sourceWindow, userId);
+      if (server.issueWindows.has(sourceWindow)) {
+        server.auth.reportIssue(sourceWindow, userId);
       }
     });
 
@@ -1044,20 +1121,21 @@ if (!gotTheLock) {
     // window, so renderer-only gating can emit N duplicate system banners.
     ipcMain.on("notification:show", (event, value: unknown) => {
       const sourceWindow = BrowserWindow.fromWebContents(event.sender);
-      if (!sourceWindow) return;
-      if (mainWindows.has(sourceWindow)) {
-        if (!authSessionCoordinator.hasActiveMainSession(sourceWindow)) return;
+      const server = serverFor(sourceWindow);
+      if (!sourceWindow || !server) return;
+      if (server.windows.has(sourceWindow)) {
+        if (!server.auth.hasActiveMainSession(sourceWindow)) return;
       } else if (
-        !issueWindows.has(sourceWindow) ||
-        !authSessionCoordinator.isCurrentIssueSession(sourceWindow)
+        !server.issueWindows.has(sourceWindow) ||
+        !server.auth.isCurrentIssueSession(sourceWindow)
       ) {
         return;
       }
 
       const payload = parseNativeNotificationPayload(value);
       if (!payload || !Notification.isSupported()) return;
-      const anyWindowFocused = BrowserWindow.getAllWindows().some(windowForeground);
-      if (!notificationGate.shouldShow(payload.itemId, anyWindowFocused)) {
+      const anyWindowFocused = [...server.windows.all(), ...server.issueWindows].some(windowForeground);
+      if (!server.notifications.shouldShow(payload.itemId, anyWindowFocused)) {
         return;
       }
 
@@ -1065,11 +1143,11 @@ if (!gotTheLock) {
         title: payload.title,
         body: payload.body,
       });
-      const notificationSessionGeneration = authSessionGeneration;
+      const notificationSessionGeneration = server.authGeneration;
       notification.on("click", () => {
         // A banner emitted for user A must not navigate after the main window
         // logs out or switches to user B.
-        if (notificationSessionGeneration !== authSessionGeneration) return;
+        if (notificationSessionGeneration !== server.authGeneration) return;
         // Prefer the window that shows the item's workspace. Recreate a main
         // window when an issue-only window outlived them all, then wait for
         // the inbox listener before delivering the navigation.
@@ -1082,7 +1160,8 @@ if (!gotTheLock) {
               ? { chatSessionId: payload.chatSessionId }
               : { issueKey: payload.issueKey }),
           },
-          mainWindows.findByWorkspace(payload.slug),
+          server.windows.findByWorkspace(payload.slug),
+          server,
         );
       });
       notification.on("failed", (_event, error) => {
@@ -1114,17 +1193,42 @@ if (!gotTheLock) {
     });
 
     desktopInitialized = true;
-    for (const saved of loadWindowSession(windowStateFile())) {
-      createMainWindow(saved);
+    for (const server of servers) {
+      for (const saved of loadWindowSession(windowStateFile(server))) {
+        createMainWindow(saved, server);
+      }
+    }
+    for (const url of pendingServerLinks.splice(0)) handleDeepLink(url);
+    if (servers.length > 1) {
+      const menu = Menu.getApplicationMenu() ?? new Menu();
+      menu.append(new MenuItem({
+        label: "Servers",
+        submenu: servers.map((server) => ({
+          label: server.name,
+          click: () => {
+            const window = ensureMainWindow(server);
+            if (window) focusWindow(window);
+          },
+        })),
+      }));
+      Menu.setApplicationMenu(menu);
     }
 
     // Register first so the update quit gate can block daemon autoStop.
-    setupAutoUpdater(() => mainWindows.all(), {
+    if (!previewName) setupAutoUpdater(() => mainWindows.all(), {
       // Windows only (the updater ignores it elsewhere): stop the bundled
       // daemon before the installer runs so multica.exe is replaced. #8823
       daemonGate: {
-        prepare: prepareDaemonForUpdateInstall,
-        resumeAfterAbortedInstall: resumeDaemonAfterAbortedUpdateInstall,
+        prepare: async (options) => {
+          for (const server of servers) {
+            const result = await server.daemon.prepareDaemonForUpdateInstall(options);
+            if (result.kind !== "ready") return result;
+          }
+          return { kind: "ready" };
+        },
+        resumeAfterAbortedInstall: () => {
+          for (const server of servers) server.daemon.resumeDaemonAfterAbortedUpdateInstall();
+        },
         confirmInstallWhileBusy: createElectronBusyInstallPrompt((options) => {
           const parent = mainWindows.mostRecent();
           return parent && !parent.isDestroyed()
@@ -1133,10 +1237,45 @@ if (!gotTheLock) {
         }, getEffectiveLocale),
       },
     });
-    setupDaemonManager(
-      () => mainWindows.mostRecent(),
-      () => mainWindows.all(),
-    );
+    const daemonInvokeHandlers = new Map<string, Map<DesktopServer, Parameters<typeof ipcMain.handle>[1]>>();
+    const daemonEventHandlers = new Map<string, Map<DesktopServer, (event: Electron.IpcMainEvent) => void>>();
+    for (const server of servers) {
+      server.daemon.setupDaemonManager(
+        () => server.windows.mostRecent(),
+        () => server.windows.all(),
+        {
+          handle: (channel, listener) => {
+            let handlers = daemonInvokeHandlers.get(channel);
+            if (!handlers) {
+              handlers = new Map();
+              daemonInvokeHandlers.set(channel, handlers);
+              const byServer = handlers;
+              ipcMain.handle(channel, (event, ...args) => {
+                const source = serverFor(BrowserWindow.fromWebContents(event.sender));
+                if (!source) throw new Error("Unknown desktop server");
+                return byServer.get(source)?.(event, ...args);
+              });
+            }
+            handlers.set(server, listener);
+          },
+          on: (channel, listener) => {
+            let handlers = daemonEventHandlers.get(channel);
+            if (!handlers) {
+              handlers = new Map();
+              daemonEventHandlers.set(channel, handlers);
+              const byServer = handlers;
+              ipcMain.on(channel, (event) => {
+                const source = serverFor(BrowserWindow.fromWebContents(event.sender));
+                if (source) byServer.get(source)?.(event);
+              });
+            }
+            handlers.set(server, listener);
+            return ipcMain;
+          },
+        },
+        server.config.ok ? server.config.config.apiUrl : null,
+      );
+    }
     setupLocalDirectory(() => mainWindows.mostRecent());
     setupThemeFolder();
     setupVoiceInput();

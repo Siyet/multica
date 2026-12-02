@@ -235,3 +235,15 @@ Get-FileHash .\multica-cli-<version>-windows-amd64.zip -Algorithm SHA256
 - [快速上手](/cloud-quickstart) — 首次连接流程。
 - [守护进程与运行时](/daemon-runtimes) — 内置守护进程的机制。
 - [故障排查](/troubleshooting) — 连接问题排查。
+
+## 同时打开多个服务器
+
+主服务器仍在 `desktop.json` 中配置。要同时打开其他服务器，请在同一目录创建 `desktop-servers.json` 并列出其他服务器。每项需要填写 `name` 和 `apiUrl`，也可以填写 `appUrl` 和 `wsUrl`。
+
+```json
+[
+  { "name": "Team server", "apiUrl": "https://multica.example.com" }
+]
+```
+
+重启 Desktop，在各服务器的窗口中分别登录。通过应用菜单中的 **Servers** 打开或切换窗口。每个服务器独立保留登录会话、工作区标签和本地守护进程。

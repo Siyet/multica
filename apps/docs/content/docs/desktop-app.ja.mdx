@@ -235,3 +235,15 @@ Get-FileHash .\multica-cli-<version>-windows-amd64.zip -Algorithm SHA256
 - [クイックスタート](/cloud-quickstart) — 初回接続の流れ。
 - [デーモンとランタイム](/daemon-runtimes) — 内蔵デーモンの仕組み。
 - [トラブルシューティング](/troubleshooting) — 接続問題の診断。
+
+## 複数のサーバーを開く
+
+メインサーバーは `desktop.json` に設定します。他のサーバーも同時に開くには、同じディレクトリに `desktop-servers.json` を作成し、サーバーの一覧を記述します。各項目には `name` と `apiUrl` を指定し、必要に応じて `appUrl` と `wsUrl` を追加します。
+
+```json
+[
+  { "name": "Team server", "apiUrl": "https://multica.example.com" }
+]
+```
+
+Desktop を再起動し、サーバーごとのウィンドウでサインインします。アプリの **Servers** メニューでウィンドウを開いたり、切り替えたりできます。セッション、ワークスペースのタブ、ローカルデーモンはサーバーごとに分かれています。
